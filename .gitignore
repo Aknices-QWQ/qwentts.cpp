@@ -12,21 +12,29 @@ zig*/
 target/
 .gradle/
 
-# Compiled/Build artifacts
-*.pyc
-*.class
-*.o
-*.exe
-*.dll
-*.so
-*.a
-*.obj
-*.out
-dist/
+# Build and generated artifacts
 build/
+dist/
 coverage/
 htmlcov/
 .coverage
+*.pyc
+*.class
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+*.out
+*.wav
+
+# Test output directories; checked-in .log baselines remain tracked.
+tests/*/
+
+# Models and checkpoints
+checkpoints/
+models/*.gguf
 
 # Environment
 .env
@@ -47,7 +55,7 @@ Thumbs.db
 # Logs
 *.log
 
-# Compressed files
+# Archives
 *.zip
 *.gz
 *.tar
@@ -70,4 +78,3 @@ Thumbs.db
 *.tar.bz2
 *.tar.xz
 *.tar.zst
-```

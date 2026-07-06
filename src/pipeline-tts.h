@@ -14,6 +14,7 @@
 #include "code-predictor-weights.h"
 #include "ggml-backend.h"
 #include "gguf-weights.h"
+#include "graph-arena.h"
 #include "kv-cache.h"
 #include "pipeline-codec.h"
 #include "qwen.h"
@@ -94,6 +95,10 @@ struct PipelineTTS {
     SpeakerEncoderWeights speaker_encoder;
     bool                  has_speaker_encoder;
 
+    // Speaker encoder weights residency: loaded lazily on the first
+    // reference audio request, see pipeline-tts.cpp.
+    bool spk_enc_loaded;
+
     PipelineCodec codec;
 
     std::string tokenizer_type;
@@ -126,6 +131,24 @@ struct PipelineTTS {
     // frame in code_predictor_step.
     KVCache talker_kv;
     KVCache code_predictor_kv;
+
+    // Hidden bridge: the talker last position hidden stays resident on
+    // device. The talker graph copies it in, the code predictor prefill
+    // graph reads it as a leaf, so the AR hot loop never round trips
+    // the row through the host. [talker_hidden] f32 on `backend`.
+    struct ggml_context * bridge_ctx;
+    ggml_backend_buffer_t bridge_buf;
+    struct ggml_tensor *  hidden_bridge;
+
+    // Persistent graph arenas, one per graph shape class. Stable node
+    // addresses across rebuilds keep the backend CUDA graph cache hot:
+    // the talker shares one arena for prefill and decode, the predictor
+    // splits prefill (T=2) from the steps, with one arena per sub step
+    // g so each graph keeps a fixed lm_head and embedding table and the
+    // captured executable replays without an update.
+    GraphArena              talker_arena;
+    GraphArena              cp_prefill_arena;
+    std::vector<GraphArena> cp_step_arenas;
 };
 
 // Open the talker GGUF and the codec GGUF, load every module on the

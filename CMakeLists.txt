@@ -58,6 +58,12 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
 endif()
 
 # ggml as subdirectory, inherits GGML_CUDA, GGML_METAL, etc. from cmake flags
+# CUDA graphs default on: standalone ggml ships them off, the decode loop
+# relies on capture/replay to batch its kernel launches. Overridable with
+# -DGGML_CUDA_GRAPHS=OFF or at runtime with GGML_CUDA_DISABLE_GRAPHS=1.
+if(NOT DEFINED GGML_CUDA_GRAPHS)
+    set(GGML_CUDA_GRAPHS_DEFAULT ON)
+endif()
 add_subdirectory(ggml)
 
 # cpp-httplib (HTTP server library, no SSL, behind reverse proxy in prod).
@@ -158,14 +164,14 @@ add_executable(quantize tools/quantize.cpp)
 link_ggml_backends(quantize)
 
 # qwen-codec : standalone codec CLI (codes <-> WAV via 12Hz tokenizer)
-#add_executable(qwen-codec tools/qwen-codec.cpp)
-#target_link_libraries(qwen-codec PRIVATE qwen-core)
-#link_ggml_backends(qwen-codec)
+add_executable(qwen-codec tools/qwen-codec.cpp)
+target_link_libraries(qwen-codec PRIVATE qwen-core)
+link_ggml_backends(qwen-codec)
 
 # qwen-tts : full TTS pipeline (Talker LM + 12Hz tokenizer decoder).
-#add_executable(qwen-tts tools/qwen-tts.cpp)
-#target_link_libraries(qwen-tts PRIVATE qwen-core)
-#link_ggml_backends(qwen-tts)
+add_executable(qwen-tts tools/qwen-tts.cpp)
+target_link_libraries(qwen-tts PRIVATE qwen-core)
+link_ggml_backends(qwen-tts)
 
 # tts-server : OpenAI-compatible HTTP server over the TTS pipeline.
 # Always built : it is part of the project, not an optional add-on.

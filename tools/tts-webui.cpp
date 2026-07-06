@@ -416,52 +416,32 @@ static void handle_encode(qt_context * q, const httplib::Request & req, httplib:
         return;
     }
 
-    // Truncate to hop boundary for codec encode
-    const int hop       = TOKENIZER_HOP_LENGTH;
-    const int T_aligned = (n_samples / hop) * hop;
-    if (T_aligned < hop) {
+    if (n_samples < TOKENIZER_HOP_LENGTH) {
         free(mono);
         json_error(res, 400, "audio too short (need at least one codec hop = 1920 samples at 24kHz)");
         return;
     }
 
-    // Codec encode (serialised)
-    std::vector<int32_t> codes;
+    struct qt_voice_ref ref = {};
+    enum qt_status      rc;
     {
         std::lock_guard<std::mutex> lock(g_infer_mutex);
-        codes = pipeline_codec_encode(&q->pt.codec, mono, T_aligned);
+        rc = qt_extract_voice_ref(q, mono, n_samples, &ref);
     }
-    if (codes.empty()) {
-        free(mono);
-        json_error(res, 500, "codec encode failed");
+    free(mono);
+    if (rc != QT_STATUS_OK) {
+        json_error(res, 500, qt_last_error());
+        qt_voice_ref_free(&ref);
         return;
     }
 
-    // Speaker embedding extraction (serialised)
-    std::string        spk_b64;
-    std::string        rvq_b64;
-    std::vector<float> emb;
+    std::string spk_b64 = base64_encode(ref.ref_spk_emb, (size_t) ref.ref_spk_dim * sizeof(float));
 
-    if (q->pt.has_speaker_encoder) {
-        ggml_backend_sched_t sched = backend_sched_new(q->pt.bp, 4096);
-        bool                 ok;
-        {
-            std::lock_guard<std::mutex> lock(g_infer_mutex);
-            ok = speaker_encoder_extract(&q->pt.speaker_encoder, sched, mono, n_samples, emb);
-        }
-        ggml_backend_sched_free(sched);
-        if (!ok) {
-            free(mono);
-            json_error(res, 500, "speaker encoder extraction failed");
-            return;
-        }
-        spk_b64 = base64_encode(emb.data(), emb.size() * sizeof(float));
-    }
-    free(mono);
-
-    // Pack RVQ codes and base64 encode
-    std::vector<uint8_t> packed = rvq_pack_codes(codes, TOKENIZER_CODE_BITS);
-    rvq_b64                     = base64_encode(packed.data(), packed.size());
+    std::vector<int32_t> codes((size_t) ref.num_codebooks * (size_t) ref.ref_T);
+    std::memcpy(codes.data(), ref.ref_codes, codes.size() * sizeof(int32_t));
+    std::vector<uint8_t> packed  = rvq_pack_codes(codes, TOKENIZER_CODE_BITS);
+    std::string          rvq_b64 = base64_encode(packed.data(), packed.size());
+    qt_voice_ref_free(&ref);
 
     yyjson_mut_doc * doc  = yyjson_mut_doc_new(NULL);
     yyjson_mut_val * root = yyjson_mut_obj(doc);

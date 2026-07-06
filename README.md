@@ -13,8 +13,9 @@ runs on CPU, CUDA, Metal, Vulkan.
   in-context with a matching transcript
 - Voice design from a free text attribute instruction (gender, age,
   pitch, style)
-- Streaming synthesis : autoregressive frame loop with chunked codec
-  decode over a rolling left context, low latency chunk callback API
+- Streaming synthesis : stateful frame-by-frame codec decode, the first
+  audio callback fires one frame after the first Talker step and the
+  output matches the offline full decode exactly
 - Two stage generation : the Talker LM emits the semantic codebook, a
   code predictor MTP head emits the 15 acoustic codes per frame, both
   KV cached
@@ -22,66 +23,10 @@ runs on CPU, CUDA, Metal, Vulkan.
   (repetition penalty -> temperature -> top-k -> top-p -> multinomial)
 - Q8_0 and Q4_K_M quantisation of the Qwen3 talker backbone (0.6B and
   1.7B), the RVQ codec paths kept at F32
-- Two CLI tools : `qwen-tts` (text -> WAV) and `qwen-codec`
-  (WAV <-> RVQ codes)
-
-## Use
-
-> Suggest you use this forked version of the compiled build
-
-### [Download the built version](https://github.com/furinasdog/qwentts.cpp/releases)
-
-## Prerequisites & Hardware Compatibility
-
-### 1. Runtime Environment & Package Selection
-All software packages require the corresponding version of the Microsoft Visual C++ (VC) Redistributable and CUDA Toolkit installed on your system. The application will fail to launch without the correct environment.
-
-Please choose the correct package based on your system configuration:
-
-- **`qwen-tts-windows-vc18-cuda13.2.0-vulkan.zip`**
-  - Requires: **VC18** runtime.
-  - Requires: **CUDA Toolkit 13.2.0** for NVIDIA GPU acceleration.
-
-- **`qwen-tts-windows-vc17-cuda12.9.0-vulkan.zip`**
-  - Requires: **VC17** runtime.
-  - Requires: **CUDA Toolkit 12.9.0** for NVIDIA GPU acceleration.
-
-- **`qwen-tts-windows-vc18-nocuda-vulkan.zip`**
-  - Requires: **VC18** runtime.
-
-- **`qwen-tts-windows-vc17-nocuda-vulkan.zip`**
-  - Requires: **VC17** runtime.
-
-### 2. GPU Acceleration & Drivers
-The application automatically detects your GPU and attempts to utilize the available hardware acceleration. Proper driver support is mandatory.
-
-- **NVIDIA GPUs (CUDA):** Ensure the installed NVIDIA driver supports the CUDA version specified in your chosen package.
-- **AMD / Intel / Other GPUs (Vulkan):** For non-NVIDIA hardware, the application utilizes Vulkan acceleration.
-  > **Note:** Vulkan support is implemented via third-party tools rather than official SDKs. If your GPU does not support the latest Vulkan specifications, hardware acceleration may be unavailable.
-- **CPU Fallback:** If no compatible GPU or appropriate drivers are detected, the application will default to CPU execution.
-
-## Quick Start Guide
-
-### Step 1: Download Models
-Before launching the server, the required models must be downloaded to your local environment.
-1. Execute `download-models.exe` to download the default models.
-2. Run `download-models.exe --help` in your terminal for advanced configuration and download options.
-
-### Step 2: Run the Services
-
-#### HTTP Server (For Integration)
-The primary component `tts-server.exe` launches the core HTTP service and loads the default models upon initialization.
-```bash
-tts-server.exe
-```
-*Refer to `tts-server.exe --help` for detailed execution parameters, configuration flags, and API documentation.*
-
-#### WebUI (For Testing)
-A basic WebUI (`tts-webui.exe`) is provided for convenient testing of the TTS capabilities.
-```bash
-tts-webui.exe
-```
-*Refer to `tts-webui.exe --help` for detailed usage instructions.*
+- Five tools : `qwen-tts` (text -> WAV), `qwen-codec`
+  (WAV <-> RVQ codes), `tts-server` (OpenAI-compatible HTTP server
+  with a cloned voice registry), `tts-webui` (browser UI + REST API)
+  and `download-models` (GGUF model downloader)
 
 ## Build
 
@@ -108,6 +53,15 @@ the original checkpoints :
 ./checkpoints.sh      # hf download Qwen/Qwen3-TTS-12Hz-* -> checkpoints/
 ./convert.py          # F32 GGUFs (one talker per mode/size + tokenizer) -> models/
 ./quantize.sh         # BF16 / Q8_0 / Q4_K_M ; RVQ codebooks and projections stay F32
+```
+
+The bundled downloader can also fetch the common GGUF sets directly:
+
+```
+./build/download-models                  # tokenizer + base-1.7b Q8_0
+./build/download-models --quant Q4_K_M
+./build/download-models --variant customvoice-1.7b
+./build/download-models --mirror modelscope
 ```
 
 Two GGUFs load together : a talker
@@ -178,6 +132,43 @@ Voice design (`tts.sh`, VoiceDesign, attribute instruction) :
     --instruct "male, young adult, moderate pitch" \
     --lang English -o out.wav < prompt.txt
 ```
+
+OpenAI-compatible server (`tts-server`) : `response_format` "pcm"
+streams s16le as it is generated, "wav" returns a one-shot file. Cloned
+voices register once over HTTP (a WAV extracted server side, or the
+`.spk` / `.rvq` latents from `qwen-codec`), then any OAI client selects
+them by name :
+
+```
+./build/tts-server \
+    --model models/qwen-talker-1.7b-base-Q8_0.gguf \
+    --codec models/qwen-tokenizer-12hz-Q8_0.gguf --port 8080
+
+curl -X POST localhost:8080/v1/voices -H "Content-Type: application/json" \
+    -d "{\"name\":\"freeman\",\"ref_text\":\"$(cat ref.txt)\",
+         \"spk_b64\":\"$(base64 -w0 ref.spk)\",\"rvq_b64\":\"$(base64 -w0 ref.rvq)\"}"
+
+curl -X POST localhost:8080/v1/audio/speech -H "Content-Type: application/json" \
+    -d '{"input":"Hello world.","voice":"freeman","response_format":"wav",
+         "seed":42,"temperature":0.8}' -o out.wav
+```
+
+The speech body accepts optional sampling overrides (`seed`,
+`max_new_tokens`, `temperature`, `top_k`, `top_p`,
+`repetition_penalty`); unset fields keep the engine defaults and a
+fixed seed makes the request reproducible.
+
+Browser WebUI (`tts-webui`) serves a single-page interface plus REST
+endpoints for base synthesis, voice cloning and `.spk` / `.rvq`
+reference extraction:
+
+```
+./build/tts-webui \
+    --model models/qwen-talker-1.7b-base-Q8_0.gguf \
+    --codec models/qwen-tokenizer-12hz-Q8_0.gguf --port 7860
+```
+
+Open `http://127.0.0.1:7860/` after the model finishes loading.
 
 ## Embedding the library
 
